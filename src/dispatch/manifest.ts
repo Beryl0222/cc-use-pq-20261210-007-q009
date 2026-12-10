@@ -78,8 +78,9 @@ class Garage {
 
   summary() {
     return [...this.loads.values()].flat().sort((a, b) => sorted(a.coach.id, b.coach.id)).map(row => ({
-      vehicle: row.coach.id, from: row.coach.from, destination: row.coach.destination,
-      depart: row.coach.depart, totalMass: row.mass, limit: row.coach.limit,
+      vehicle: row.coach.id, vehicleNumber: row.coach.vehicle, from: row.coach.from,
+      destination: row.coach.destination, open: row.coach.open, depart: row.coach.depart,
+      totalMass: row.mass, limit: row.coach.limit,
       freeBags: row.coach.maxBags - row.parcels.length, tickets: row.parcels.map(parcel => parcel.ticket),
     }));
   }

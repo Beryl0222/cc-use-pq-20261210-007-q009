@@ -34,6 +34,8 @@ function readHandover(raw: unknown): Handover {
   };
 }
 
+export { readHandover };
+
 type Finding = "accepted" | "missing" | "wrong_vehicle" | "late" | "early" |
   "wrong_tag" | "unexpected" | "competing";
 
@@ -113,24 +115,38 @@ function destinations(observed: Activity[], report: Report) {
   return [...result.values()].sort((a, b) => sorted(a.vehicle, b.vehicle));
 }
 
-export async function signoff(issued: string, receipts: string, output?: string) {
-  const [envelope, raw] = await Promise.all([readReport(issued), readJSON(receipts)]);
+export interface ReceiptAudit {
+  handover: Handover;
+  activities: Activity[];
+  totals: Record<Finding, number>;
+  vehicles: ReturnType<typeof destinations>;
+  source: string;
+}
+
+export function auditHandover(report: Report, raw: unknown): ReceiptAudit {
   const handover = readHandover(raw);
-  if (envelope.checksum !== handover.archive) throw new Error("driver receipts belong to another dispatch");
-  const audit = decisions(envelope.report, handover);
+  const activities = decisions(report, handover);
   const totals: Record<Finding, number> = {
     accepted: 0, missing: 0, wrong_vehicle: 0, late: 0, early: 0, wrong_tag: 0, unexpected: 0, competing: 0,
   };
-  for (const row of audit) totals[row.state]++;
+  for (const row of activities) totals[row.state]++;
+  const source = signature({ ...handover, scans: handover.scans.slice().sort((a, b) =>
+    sorted(a.ticket, b.ticket) || receiptOrder(a, b)) });
+  return { handover, activities, totals, vehicles: destinations(activities, report), source };
+}
+
+export async function signoff(issued: string, receipts: string, output?: string) {
+  const [envelope, raw] = await Promise.all([readReport(issued), readJSON(receipts)]);
+  const audit = auditHandover(envelope.report, raw);
+  if (envelope.checksum !== audit.handover.archive) throw new Error("driver receipts belong to another dispatch");
   const record = {
     schema: "trip-driver-review/1",
     archive: envelope.checksum,
-    source: signature({ ...handover, scans: handover.scans.slice().sort((a, b) =>
-      sorted(a.ticket, b.ticket) || receiptOrder(a, b)) }),
-    issuer: handover.issuer,
-    totals,
-    vehicles: destinations(audit, envelope.report),
-    actions: audit,
+    source: audit.source,
+    issuer: audit.handover.issuer,
+    totals: audit.totals,
+    vehicles: audit.vehicles,
+    actions: audit.activities,
   };
   const result = { checksum: signature(record), review: record };
   if (output) await writeOnce(output, result);

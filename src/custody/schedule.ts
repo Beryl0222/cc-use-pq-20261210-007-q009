@@ -15,6 +15,8 @@ export interface Station {
 
 export interface Coach {
   id: string;
+  /** Physical vehicle number (车号); one number may run several issued trips in a day. */
+  vehicle: string;
   from: string;
   destination: string;
   open: number;
@@ -54,14 +56,18 @@ function outlet(input: unknown, stations: Set<string>): Outlet {
 }
 
 function coach(input: unknown, stations: Set<string>): Coach {
-  const row = instructions(input, ["id", "from", "destination", "open", "depart", "limit", "maxBags"], "coach");
+  const row = instructions(input, ["id", "vehicle", "from", "destination", "open", "depart", "limit", "maxBags"], "coach");
+  const id = identifier(row.id, "coach id");
+  // The trip id is the exact issued departure (车次); the physical car number (车号)
+  // defaults to it so older settings remain valid, while one number may serve several trips.
+  const vehicle = row.vehicle === undefined ? id : identifier(row.vehicle, "coach vehicle number");
   const from = identifier(row.from, "coach origin");
   const destination = identifier(row.destination, "coach destination");
   if (!stations.has(from) || !stations.has(destination) || from === destination) {
     throw new Error("invalid coach route");
   }
   const open = quantity(row.open, "loading open", 0, 999999);
-  return { id: identifier(row.id, "coach id"), from, destination, open,
+  return { id, vehicle, from, destination, open,
     depart: quantity(row.depart, "departure", open + 1),
     limit: quantity(row.limit, "vehicle mass limit", 1, 500000),
     maxBags: quantity(row.maxBags, "vehicle bag count", 1, 10000) };

@@ -4,8 +4,15 @@ import { collect, issue, verify, type TaskInput } from "./dispatch/archive.js";
 import { compare } from "./dispatch/compare.js";
 import { signoff } from "./dispatch/signoff.js";
 import { trace } from "./dispatch/trace.js";
+import { runStopCli } from "./dispatch/stop.js";
 
 const core = ["rules", "sources", "width", "sweep"];
+const stopOptions = ["rules", "sources", "width", "sweep", "report", "notice",
+  "receipts", "at", "prior", "output"];
+// Command names accepted for the stop-notice workbench. `stop` is the documented
+// command; the aliases keep the desk vocabulary reachable.
+const stopCommands = ["stop", "stops", "stop-notice", "cancel", "cancel-trip",
+  "suspend", "pause", "notice", "reroute", "reschedule", "replan"];
 const commands: Record<string, string[]> = {
   preview: [...core, "cutoff", "end"],
   issue: [...core, "cutoff", "end", "output"],
@@ -13,7 +20,9 @@ const commands: Record<string, string[]> = {
   changes: ["before", "after"],
   trace: ["report", "sources", "ticket"],
   signoff: ["report", "receipts", "output"],
+  ...Object.fromEntries(stopCommands.map(name => [name, stopOptions])),
 };
+const multiOptions = new Set(["notice"]);
 
 const help = [
   "desk preview --rules FILE --sources FILE --cutoff MINUTE --end MINUTE [--width BYTES] [--sweep FILE]",
@@ -22,24 +31,36 @@ const help = [
   "desk changes --before FILE --after FILE",
   "desk trace --report FILE --sources FILE --ticket ID",
   "desk signoff --report FILE --receipts FILE [--output FILE]",
+  "desk stop --rules FILE --sources FILE --report FILE --notice FILE [--notice FILE ...] [--sweep FILE] [--receipts FILE] [--at MINUTE] [--prior REVIEW] [--width BYTES] [--output FILE]",
 ].join("\n");
 
 function argumentsFor(command: string, args: string[]) {
   if (!Object.hasOwn(commands, command)) throw new Error("unknown command; see --help");
-  const options = Object.fromEntries(commands[command].map(key => [key, { type: "string" as const }]));
+  const options = Object.fromEntries(commands[command].map(key => [key, {
+    type: "string" as const,
+    ...(multiOptions.has(key) ? { multiple: true as const } : {}),
+  }]));
   const result = parseArgs({ args, options, tokens: true, allowPositionals: false, strict: true });
   const once = new Set<string>();
   for (const token of result.tokens) {
     if (token.kind !== "option") continue;
+    if (multiOptions.has(token.name)) continue;
     if (once.has(token.name)) throw new Error("repeated option --" + token.name);
     once.add(token.name);
   }
   return result.values;
 }
 
-function use(values: Record<string, string | undefined>, key: string) {
+function use(values: Record<string, string | string[] | undefined>, key: string) {
   const value = values[key];
+  if (Array.isArray(value)) throw new Error("repeated option --" + key);
   if (!value) throw new Error("missing --" + key);
+  return value;
+}
+
+function optionalText(values: Record<string, string | string[] | undefined>, key: string) {
+  const value = values[key];
+  if (Array.isArray(value)) throw new Error("repeated option --" + key);
   return value;
 }
 
@@ -47,15 +68,20 @@ async function main(args: string[]) {
   if (args.length === 1 && args[0] === "--help") return help;
   const [name, ...rest] = args;
   const values = argumentsFor(name, rest);
+  if (stopCommands.includes(name)) return runStopCli(values as Record<string, string | string[] | undefined>);
   if (name === "changes") return compare(use(values, "before"), use(values, "after"));
   if (name === "trace") {
-    return trace(use(values, "report"), use(values, "sources"), identifier(values.ticket, "ticket"));
+    return trace(use(values, "report"), use(values, "sources"), identifier(use(values, "ticket"), "ticket"));
   }
-  if (name === "signoff") return signoff(use(values, "report"), use(values, "receipts"), values.output);
+  if (name === "signoff") {
+    return signoff(use(values, "report"), use(values, "receipts"), optionalText(values, "output"));
+  }
+  const sweep = optionalText(values, "sweep");
+  const widthText = optionalText(values, "width") ?? "65536";
   const input: TaskInput = {
     rules: use(values, "rules"), source: use(values, "sources"),
-    ...(values.sweep ? { sweep: values.sweep } : {}),
-    width: numericText(values.width ?? "65536", "read width", 1, 1024 * 1024),
+    ...(sweep ? { sweep } : {}),
+    width: numericText(widthText, "read width", 1, 1024 * 1024),
   };
   if (name === "verify") return verify(use(values, "report"), input);
   const cutoff = numericText(use(values, "cutoff"), "cutoff");

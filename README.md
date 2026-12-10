@@ -4,7 +4,7 @@
 
 ## 运行
 
-使用 Node.js 22 和锁定的 TypeScript 开发依赖。依赖准备后，执行 `npm run build`、`npm test`、`npm run acceptance`。验收利用临时文件跑同一批手单和恢复单，检查车辆、独立柜台清点、原件查回及司机确认。执行 `npm run desk -- --help` 查看业务命令。
+使用 Node.js 22 和锁定的 TypeScript 开发依赖。依赖准备后，执行 `npm run build`、`npm test`、`npm run acceptance`。验收利用临时文件跑同一批手单和恢复单，检查车辆、独立柜台清点、原件查回及司机确认；`npm run acceptance:stop` 另跑停驶通知、到达保管、候补余额与通知撤回的端到端流程。执行 `npm run desk -- --help` 查看业务命令。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -14,10 +14,11 @@
 | changes | 对比同次研学的两期安排、车辆和新增材料问题 |
 | trace | 核对引用的原始文件和已签发包件的确切原文 |
 | signoff | 对照实际司机回执和原计划，可保存独立核对单 |
+| stop | 受理独立停驶/撤回通知，按确切车次与实际签收只重排受影响箱件，可保存 `trip-stop-review/1` 交接单 |
 
 ## 输入约定
 
-设置 JSON 包含研学标识 `exercise`、站点 `stations`、工作台权限 `outlets` 及车辆 `coaches`。站点有标识和柜位数。工作台登记人工或恢复身份、可办理地点及操作。每辆车有起终点、开始装载分钟、发车分钟、质量上限和件数上限。收件和计划都用整数分钟。可以使用 `tests/fixtures.ts` 中的虚构登记和收件资料。
+设置 JSON 包含研学标识 `exercise`、站点 `stations`、工作台权限 `outlets` 及车辆 `coaches`。站点有标识和柜位数。工作台登记人工或恢复身份、可办理地点及操作。每辆车有车次标识 `id`、可选物理车号 `vehicle`（缺省等于 `id`；同一车号同一天可对应多条不同车次/路线）、起终点、开始装载分钟、发车分钟、质量上限和件数上限。收件和计划都用整数分钟。可以使用 `tests/fixtures.ts` 中的虚构登记和收件资料。
 
 来源清单包含 `sources`，每项有唯一 `label` 和目录内相对路径 `file`。一条记录以十六进制 1E 的字节开始，后接八位小写十六进制的正文长度、一个空格、64 位小写 SHA-256 和 LF，再接等长 UTF-8 JSON 与一个 LF。按正文原字节核对 SHA-256，新记录的 1E 不可出现在 JSON 的物理正文中。某条记录不完整时应保留故障区间并从下一条记录边界继续。可在任何字节间读取，包括正文多字节文字和摘要。
 
@@ -28,3 +29,18 @@
 有独立柜台清点时提供 `--sweep` 文件。格式 `trip-sweeps/1`，每份 `sweeps` 项包含清点编号、站点、台口、实际扫描和收件时间，以及看到的票号、柜号和质量。使用截止时点可得的最新清点。清点地点、质量、证据独立性和是否晚于最近办理会影响装车资格。留柜给出计划位置和确需复核的项目，柜满列出溢出待办。
 
 司机文件格式 `trip-driver/1`，绑定原计划摘要及出具方，每条 `scans` 有 `ticket`、`coach`、`minute` 和作为 `seal` 的最近一次有效操作正文摘要。只接受在签发后、发车前核到正确包件的回执，相同副件合并，竞争或错签记录作为异常。原签发档案仍可复核。
+
+## 停驶通知与恢复交接
+
+`desk stop` 在工作台受理一份**独立来件**的停驶/撤回通知，不把整站清单一起重发。命令为 `desk stop --rules RULES --sources SOURCES --report ISSUED --notice NOTICE [--sweep SWEEP] [--receipts DRIVER] [--at MINUTE] [--prior REVIEW] [--width BYTES] [--output REVIEW.json]`；`--notice` 可重复或用逗号列出多份文件，命令别名有 `cancel`、`suspend`、`notice`、`replan` 等。
+
+通知文件使用 `trip-stop/1`（也接受 `trip-cancel/1`、`trip-notice/1` 别名）：顶层有 `schema`、绑定的原签发档案摘要 `archive`、出具方 `issuer` 和 `notices` 数组；每条通知有唯一 `id`、`kind`（`stop` 或 `withdraw`，兼容 `cancel`/`revoke` 等写法）、接收分钟 `minute`、确切车次 `coach`（即档案 `vehicles[].vehicle`），以及可选车号 `vehicle`、发车分钟 `depart`、起点 `station`、终点 `destination` 销项；撤回用 `reference` 指向被撤回的停驶通知 `id`。通知也可以是与来源清单相同的 1E 分帧字节流：每条完整帧是一条通知记录（或一整份 `trip-stop/1` 文档）；EOF 时只有半条记录会保留 `truncated` 故障区间，该条不判定、不取消，后续完整记录照常受理。只有半条且无完整记录时，复核单状态为 `incomplete` 且不产生任何停驶。
+
+处理规则：
+
+- **确切签发**：通知的 `archive` 必须等于所给签发信封摘要；`coach` 必须是该档案内的确切车次，车号/发车/起终点销项不一致即驳回该条。同一车号（`coaches[].vehicle`）当天可有另一条有效路线，停驶只作用于被点名的那次签发；仅给车号而该车号对应多个车次时，必须再用发车/路线销项消歧，否则不判定。
+- **按实际签收分类**：以 `--at`（缺省取档案截止分钟）重算手单台账与最新清点。已在目的站清点中凭票号、质量证明到达下一站的箱判为 `arrived`，仍按实际到达站点保管，不退回、不改派；已作废的走 `removed`；未交出或仍在现场且资格有效的箱进入受影响范围的重排队列。司机回执只用于核对旁侧班次及其原档案，不改变原签发。
+- **新班次窗口与真实余额**：重排是一次连续的容量分配：未受影响车次保留原档案已占座位作为期初余额，被停车次退出候选；从停驶车次卸下的箱与同站同走廊的留柜/候补箱按既有优先级（开件分钟、票号）统一排队，每次报价的 `currentMass/currentBags` 都是此前分配后的真实余额；候补分到其它车后，下一位仍有资格的箱看到满员/超重后的真实数字。非 `ready` 或清点不符的箱仍留柜并给出待办。
+- **只发受影响清单**：输出 `trip-stop-review/1` 信封（`{checksum, review}`，可 `--output` 一次写入）含每条通知的裁定 `dispositions`、当前有效停驶 `stops`、撤回效果 `withdrawals`、逐箱 `scope` 分类、重排 `decisions`（含 `offers`）、车次余额 `vehicles`、柜位 `cabinets`、**仅含车辆凭据发生变化票件**的 `resend` 分组，以及未受影响车次及其司机回执核对结果 `untouched`。
+- **撤回区分已改签**：撤回（或带 `--prior` 复核单的后续撤回件）恢复被停车次窗口，但对原车次清单逐箱区分：停驶后出现合法 `redirect` 新链/新目的地或已在其它车实际签收的箱记为 `alreadyRebooked`，保留在新安排（如改到同车号另一路线），不强制拉回；没有新凭据、未交出的箱记为 `restorable`，可回到恢复的原车次。已证明到达下一站的箱始终按实际到达保管。
+- 原 `trip-dispatch/1` 档案保持只写不可覆盖，`verify` 与 `signoff` 对未受影响班次及其已出具司机回执照常可用；停驶复核单是独立交接产物，不回写原档案。`tests/stop.test.ts` 与 `tests/stop-accept.ts` 给出覆盖上述各点的合成场景。
