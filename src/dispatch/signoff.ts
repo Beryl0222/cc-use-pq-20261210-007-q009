@@ -2,14 +2,14 @@ import { identifier, instructions, list, quantity, shaText, signature, sorted, t
 import { readJSON, writeOnce } from "../intake/files.js";
 import { readReport, type Report } from "./archive.js";
 
-interface Scan {
+export interface Scan {
   ticket: string;
   coach: string;
   minute: number;
   seal: string;
 }
 
-interface Handover {
+export interface Handover {
   archive: string;
   issuer: string;
   scans: Scan[];
@@ -25,7 +25,7 @@ function scan(value: unknown): Scan {
   };
 }
 
-function readHandover(raw: unknown): Handover {
+export function readHandover(raw: unknown): Handover {
   const row = instructions(raw, ["schema", "archive", "issuer", "scans"], "driver handover");
   if (row.schema !== "trip-driver/1") throw new Error("unsupported driver receipt version");
   return {
@@ -34,10 +34,10 @@ function readHandover(raw: unknown): Handover {
   };
 }
 
-type Finding = "accepted" | "missing" | "wrong_vehicle" | "late" | "early" |
+export type Finding = "accepted" | "missing" | "wrong_vehicle" | "late" | "early" |
   "wrong_tag" | "unexpected" | "competing";
 
-interface Activity {
+export interface Activity {
   ticket: string;
   planned: string | null;
   state: Finding;
@@ -85,7 +85,7 @@ function decide(row: Scan | undefined, expected: Expected,
   return "accepted";
 }
 
-function decisions(report: Report, handover: Handover) {
+export function auditSignoffs(report: Report, handover: Handover) {
   const expected = appointment(report);
   const sent = group(handover.scans);
   const observed: Activity[] = [];
@@ -99,6 +99,10 @@ function decisions(report: Report, handover: Handover) {
     observed.push({ ticket, planned: wanted?.planned ?? null, state, receipts });
   }
   return observed;
+}
+
+function decisions(report: Report, handover: Handover) {
+  return auditSignoffs(report, handover);
 }
 
 function destinations(observed: Activity[], report: Report) {
